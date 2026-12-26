@@ -2,16 +2,16 @@ function createCandyGame(canvas, callbacks) {
   const {Engine, Bodies, Body, Composite, Query}=Matter;
   const ctx=canvas.getContext('2d');
   const colors=['#ff789e','#f5b73f','#57cfa2','#68aef1','#b58ae9'];
-  const step=1000/120;
-  let engine, pieces=[], effects=[], queue=[], score=0, frame=null, last=0, accumulator=0;
-  let spawnWait=0, blockedFor=0, reduced=false, active=false, width=0, height=0, walls=[], observer=null;
+  const step=1000/120, SPAWN_Y=50, SPAWN_GAP=70, MAX_PIECES=80;
+  let engine, pieces=[], effects=[], score=0, frame=null, last=0, accumulator=0;
+  let reduced=false, active=false, width=0, height=0, walls=[], observer=null;
   let matchCount=3;
 
   function hint() {
     return '打字母或數字讓糖果落下！'+matchCount+' 顆以上同色碰在一起就會消除。';
   }
 
-  function makeGlyph(char, color) {
+  function makeGlyph(char, color, spawnY=SPAWN_Y) {
     const image=document.createElement('canvas');
     image.width=56;image.height=64;
     const g=image.getContext('2d');
@@ -26,14 +26,14 @@ function createCandyGame(canvas, callbacks) {
         const filled=x<56&&pixels[((y+2)*56+x+2)*4+3]>64;
         if(filled&&start<0)start=x;
         if(!filled&&start>=0){
-          parts.push(Bodies.rectangle(width/2+(start+x)/2-28,50+y+2-32,x-start,4));
+          parts.push(Bodies.rectangle(width/2+(start+x)/2-28,spawnY+y+2-32,x-start,4));
           start=-1;
         }
       }
     }
     if(!parts.length)throw new Error('無法繪製糖果字元：'+char);
     const body=Body.create({parts,friction:.25,frictionStatic:.5,restitution:.12,frictionAir:.012});
-    const offset={x:width/2-body.position.x,y:50-body.position.y};
+    const offset={x:width/2-body.position.x,y:spawnY-body.position.y};
     Body.setAngle(body,(Math.random()-.5)*.4);
     return {body,image,offset,color};
   }
@@ -62,24 +62,16 @@ function createCandyGame(canvas, callbacks) {
     return matches;
   }
 
+  function spawn(char) {
+    const column=Query.region(pieces.map(piece=>piece.body),{min:{x:width/2-35,y:-1e5},max:{x:width/2+35,y:92}});
+    const spawnY=column.length?Math.min(SPAWN_Y,Math.min(...column.map(body=>body.bounds.min.y))-SPAWN_GAP):SPAWN_Y;
+    const piece=makeGlyph(char,Math.floor(Math.random()*colors.length),spawnY);
+    pieces.push(piece);Composite.add(engine.world,piece.body);
+  }
+
   function advance() {
     for(const effect of effects)effect.age+=step;
     effects=effects.filter(effect=>effect.age<700);
-    spawnWait=Math.max(0,spawnWait-step);
-    if(queue.length&&spawnWait===0){
-      const blocked=Query.region(pieces.map(piece=>piece.body),{min:{x:width/2-35,y:12},max:{x:width/2+35,y:92}});
-      if(!blocked.length){
-        const piece=makeGlyph(queue.shift(),Math.floor(Math.random()*colors.length));
-        pieces.push(piece);Composite.add(engine.world,piece.body);
-        spawnWait=180;blockedFor=0;
-      }else if(blocked.every(body=>body.speed<.35&&Math.abs(body.angularVelocity)<.02)){
-        blockedFor+=step;
-        if(blockedFor>2000){
-          queue=[];blockedFor=0;
-          callbacks.status('畫面堆滿了！按「清除」再玩一次。');
-        }
-      }else blockedFor=0;
-    }
     Engine.update(engine,step);
     const matches=touchingGroups();
     if(matches.length){
@@ -171,7 +163,7 @@ function createCandyGame(canvas, callbacks) {
   function stop() {
     active=false;
     if(frame!==null)cancelAnimationFrame(frame);
-    frame=null;queue=[];pieces=[];effects=[];
+    frame=null;pieces=[];effects=[];
     if(observer)observer.disconnect();
     observer=null;walls=[];width=0;height=0;
     if(engine){Composite.clear(engine.world,false);Engine.clear(engine);engine=null}
@@ -181,7 +173,7 @@ function createCandyGame(canvas, callbacks) {
   function start(playMotion=false) {
     stop();engine=Engine.create();engine.gravity.y=1.5;
     resize();observer=new ResizeObserver(resize);observer.observe(canvas);
-    active=true;score=0;last=0;accumulator=0;spawnWait=0;blockedFor=0;
+    active=true;score=0;last=0;accumulator=0;
     reduced=!playMotion&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     callbacks.score(0);callbacks.status(hint());
     if(!reduced)frame=requestAnimationFrame(tick);
@@ -189,8 +181,11 @@ function createCandyGame(canvas, callbacks) {
 
   function push(char) {
     if(!active)return;
-    if(queue.length>=100){callbacks.status('字母太多了，請等糖果落下後再打。');return}
-    queue.push(char);
+    if(pieces.length>=MAX_PIECES){
+      callbacks.status('畫面堆滿了！按「清除」再玩一次。');
+      return;
+    }
+    spawn(char);
     if(reduced){
       for(let i=0;i<600;i++)advance();
       draw();
@@ -210,7 +205,6 @@ function createCandyGame(canvas, callbacks) {
       return;
     }
     callbacks.status('🌀 搖一搖，讓糖果散開！');
-    blockedFor=0;
     pieces.forEach((piece,i)=>{
       const body=piece.body,direction=i%2?1:-1;
       const x=Math.max(-6,Math.min(6,body.velocity.x+direction*(3+Math.random()*2)));
