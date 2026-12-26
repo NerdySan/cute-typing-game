@@ -1,9 +1,10 @@
 function createCandyGame(canvas, callbacks) {
-  const {Engine, Bodies, Body, Composite, Query}=Matter;
+  const {Engine, Bodies, Body, Composite}=Matter;
   const ctx=canvas.getContext('2d');
   const colors=['#ff789e','#f5b73f','#57cfa2','#68aef1','#b58ae9'];
-  const step=1000/120, SPAWN_Y=50, SPAWN_GAP=70, MAX_PIECES=80;
-  let engine, pieces=[], effects=[], score=0, frame=null, last=0, accumulator=0;
+  const step=1000/120, SPAWN_Y=50, MAX_PIECES=80, GHOST_MS=200;
+  const JITTER=[0,-10,10,-20,20];
+  let engine, pieces=[], effects=[], score=0, frame=null, last=0, accumulator=0, spawnTick=0;
   let reduced=false, active=false, width=0, height=0, walls=[], observer=null;
   let matchCount=3;
 
@@ -11,7 +12,7 @@ function createCandyGame(canvas, callbacks) {
     return '打字母或數字讓糖果落下！'+matchCount+' 顆以上同色碰在一起就會消除。';
   }
 
-  function makeGlyph(char, color, spawnY=SPAWN_Y) {
+  function makeGlyph(char, color, spawnX=width/2) {
     const image=document.createElement('canvas');
     image.width=56;image.height=64;
     const g=image.getContext('2d');
@@ -26,14 +27,14 @@ function createCandyGame(canvas, callbacks) {
         const filled=x<56&&pixels[((y+2)*56+x+2)*4+3]>64;
         if(filled&&start<0)start=x;
         if(!filled&&start>=0){
-          parts.push(Bodies.rectangle(width/2+(start+x)/2-28,spawnY+y+2-32,x-start,4));
+          parts.push(Bodies.rectangle(spawnX+(start+x)/2-28,SPAWN_Y+y+2-32,x-start,4));
           start=-1;
         }
       }
     }
     if(!parts.length)throw new Error('無法繪製糖果字元：'+char);
     const body=Body.create({parts,friction:.25,frictionStatic:.5,restitution:.12,frictionAir:.012});
-    const offset={x:width/2-body.position.x,y:spawnY-body.position.y};
+    const offset={x:spawnX-body.position.x,y:SPAWN_Y-body.position.y};
     Body.setAngle(body,(Math.random()-.5)*.4);
     return {body,image,offset,color};
   }
@@ -63,15 +64,28 @@ function createCandyGame(canvas, callbacks) {
   }
 
   function spawn(char) {
-    const column=Query.region(pieces.map(piece=>piece.body),{min:{x:width/2-35,y:-1e5},max:{x:width/2+35,y:92}});
-    const spawnY=column.length?Math.min(SPAWN_Y,Math.min(...column.map(body=>body.bounds.min.y))-SPAWN_GAP):SPAWN_Y;
-    const piece=makeGlyph(char,Math.floor(Math.random()*colors.length),spawnY);
+    const crowded=pieces.some(piece=>{
+      const b=piece.body.bounds;
+      return b.min.y<92&&b.max.x>width/2-40&&b.min.x<width/2+40;
+    });
+    const spawnX=crowded?width/2+JITTER[++spawnTick%JITTER.length]:width/2;
+    const piece=makeGlyph(char,Math.floor(Math.random()*colors.length),spawnX);
+    // newly dropped pieces briefly ignore each other so a fast typing burst can
+    // appear immediately at the top without exploding apart from an overlap
+    piece.body.collisionFilter.group=-1;
+    piece.age=0;
     pieces.push(piece);Composite.add(engine.world,piece.body);
   }
 
   function advance() {
     for(const effect of effects)effect.age+=step;
     effects=effects.filter(effect=>effect.age<700);
+    for(const piece of pieces){
+      if(piece.body.collisionFilter.group===-1){
+        piece.age+=step;
+        if(piece.age>GHOST_MS)piece.body.collisionFilter.group=0;
+      }
+    }
     Engine.update(engine,step);
     const matches=touchingGroups();
     if(matches.length){
